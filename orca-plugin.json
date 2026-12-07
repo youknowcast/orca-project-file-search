@@ -1,0 +1,34 @@
+{
+  "manifestVersion": 2,
+  "id": "project-file-search",
+  "name": "Project Files",
+  "version": "0.1.0",
+  "description": "Pick any local project, fuzzy-search its files, and open the chosen one in Orca's editor from a bot chat.",
+  "author": {
+    "name": "youknowcast",
+    "url": "https://github.com/youknowcast"
+  },
+  "repository": "https://github.com/youknowcast/orca-project-file-search",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "project-files",
+        "title": "Project Files",
+        "icon": "folder",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "storage:own" }
+  ]
+}
