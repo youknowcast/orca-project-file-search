@@ -2,7 +2,10 @@
 import { assert, test } from 'orca/testing'
 import {
   attachWorkspaces,
+  capContentMatches,
   fuzzyScore,
+  MAX_LINE_CHARS,
+  parseContentMatches,
   parseFileList,
   rankFiles,
   type ProjectRef,
@@ -130,4 +133,91 @@ test('ranks the best matches first and reports the total before the limit', () =
   assert.equal(capped.matches.length, 2)
   assert.equal(capped.total, 3)
   assert.equal(capped.truncated, true)
+})
+
+const rgEvent = (value: unknown): string => JSON.stringify(value)
+
+test('reads rg --json match events as path, line and text', () => {
+  const stdout = [
+    rgEvent({ type: 'begin', data: { path: { text: 'src/a.ts' } } }),
+    rgEvent({
+      type: 'match',
+      data: {
+        path: { text: 'src/a.ts' },
+        lines: { text: 'const value = 1\n' },
+        line_number: 4
+      }
+    }),
+    rgEvent({
+      type: 'match',
+      data: {
+        path: { text: './src/b.ts' },
+        lines: { text: 'needle\tvalue\r\n' },
+        line_number: 2
+      }
+    }),
+    rgEvent({ type: 'end', data: {} }),
+    'not json',
+    ''
+  ].join('\n')
+  assert.deepEqual(parseContentMatches(stdout), [
+    { path: 'src/a.ts', line: 4, text: 'const value = 1' },
+    { path: 'src/b.ts', line: 2, text: 'needle  value' }
+  ])
+})
+
+test('leaves out content events that are not a UTF-8 match line', () => {
+  const stdout = [
+    rgEvent({
+      type: 'match',
+      data: { path: { bytes: 'AAAA' }, lines: { text: 'x\n' }, line_number: 1 }
+    }),
+    rgEvent({
+      type: 'match',
+      data: { path: { text: 'a.ts' }, lines: {}, line_number: 1 }
+    }),
+    rgEvent({
+      type: 'match',
+      data: { path: { text: 'a.ts' }, lines: { text: 'x\n' } }
+    })
+  ].join('\n')
+  assert.deepEqual(parseContentMatches(stdout), [])
+})
+
+test('bounds a long matching line and keeps its start', () => {
+  const stdout = rgEvent({
+    type: 'match',
+    data: {
+      path: { text: 'a.ts' },
+      lines: { text: `${'x'.repeat(MAX_LINE_CHARS + 50)}\n` },
+      line_number: 1
+    }
+  })
+  const [match] = parseContentMatches(stdout)
+  assert.equal(match.text.length, MAX_LINE_CHARS)
+  assert.ok(match.text.endsWith('…'))
+  assert.ok(match.text.startsWith('xxxx'))
+})
+
+test('orders content matches by path then line and reports the total before the limit', () => {
+  const matches = [
+    { path: 'b.ts', line: 2, text: 'b' },
+    { path: 'a.ts', line: 9, text: 'a9' },
+    { path: 'a.ts', line: 3, text: 'a3' }
+  ]
+  const capped = capContentMatches(matches, 2)
+  assert.deepEqual(
+    capped.matches.map((match) => [match.path, match.line]),
+    [
+      ['a.ts', 3],
+      ['a.ts', 9]
+    ]
+  )
+  assert.equal(capped.total, 3)
+  assert.equal(capped.truncated, true)
+  assert.deepEqual(capContentMatches([], 10), {
+    matches: [],
+    total: 0,
+    truncated: false
+  })
 })

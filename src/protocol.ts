@@ -1,10 +1,11 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
-import type { ProjectEntry, Ranked } from './core'
+import type { ContentMatches, ProjectEntry, Ranked } from './core'
 
-export type { ProjectEntry, Ranked, RankedFile } from './core'
+export type { ContentMatch, ContentMatches, ProjectEntry, Ranked, RankedFile } from './core'
 
 export type ProjectsAnswer = { projects: ProjectEntry[]; truncated: boolean }
 export type SearchAnswer = Ranked & { listCapped: boolean }
+export type ContentAnswer = ContentMatches
 /** `focusedWorkspaceId` is read after `editor.open`, so the panel knows whether focus moved. */
 export type OpenAnswer = {
   opened: true
@@ -20,6 +21,11 @@ declare module 'orca' {
     'files.search': {
       input: { workspacePath: string; query: string; limit?: number }
       output: SearchAnswer
+    }
+    /** Literal line search over a workspace path, by path then line. */
+    'contents.search': {
+      input: { workspacePath: string; query: string; limit?: number }
+      output: ContentAnswer
     }
     /** Opens `path` (relative to the workspace) in an editor tab without switching workspace. */
     'file.open': {

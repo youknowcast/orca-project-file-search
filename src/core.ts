@@ -98,6 +98,70 @@ export function fuzzyScore(candidate: string, query: string): number | null {
 export type RankedFile = { path: string; score: number }
 export type Ranked = { matches: RankedFile[]; total: number; truncated: boolean }
 
+export type ContentMatch = { path: string; line: number; text: string }
+export type ContentMatches = { matches: ContentMatch[]; total: number; truncated: boolean }
+
+export const MAX_LINE_CHARS = 300
+
+/**
+ * `rg --json` output as matches. Every event is one JSON object per line: `begin`, `match` and
+ * `end` per file, then a `summary`. Only `match` rows carry a path, line number and line text.
+ * A non-UTF-8 path or line has `bytes` instead of `text`; those are left out.
+ */
+export function parseContentMatches(stdout: string): ContentMatch[] {
+  const matches: ContentMatch[] = []
+  for (const raw of stdout.split('\n')) {
+    if (!raw.trim()) continue
+    let event: unknown
+    try {
+      event = JSON.parse(raw)
+    } catch {
+      continue
+    }
+    if (!event || typeof event !== 'object') continue
+    const record = event as { type?: unknown; data?: unknown }
+    if (record.type !== 'match' || !record.data || typeof record.data !== 'object') continue
+    const data = record.data as {
+      path?: { text?: unknown }
+      lines?: { text?: unknown }
+      line_number?: unknown
+    }
+    const file = data.path?.text
+    const line = data.lines?.text
+    const number = data.line_number
+    if (typeof file !== 'string' || typeof line !== 'string') continue
+    if (typeof number !== 'number' || !Number.isFinite(number)) continue
+    matches.push({
+      path: file.replace(/^\.\//, ''),
+      line: number,
+      text: displayLine(line)
+    })
+  }
+  return matches
+}
+
+/** One matching line as the panel shows it: no line break, tabs as spaces, bounded length. */
+function displayLine(text: string): string {
+  const line = text.replace(/[\r\n]+$/, '').replace(/\t/g, '  ')
+  return line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS - 1)}…` : line
+}
+
+/** Matches by path then line, so the same query and tree give the same order on every run. */
+export function capContentMatches(
+  matches: readonly ContentMatch[],
+  limit = DEFAULT_LIMIT
+): ContentMatches {
+  const ordered = [...matches].sort(
+    (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) || a.line - b.line
+  )
+  const cap = Math.max(1, Math.min(Math.floor(limit) || DEFAULT_LIMIT, MAX_LIMIT))
+  return {
+    matches: ordered.slice(0, cap),
+    total: ordered.length,
+    truncated: ordered.length > cap
+  }
+}
+
 export function rankFiles(files: readonly string[], query: string, limit = DEFAULT_LIMIT): Ranked {
   const needle = query.trim()
   if (!needle) return { matches: [], total: 0, truncated: false }

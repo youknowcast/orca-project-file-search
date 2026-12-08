@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "project-file-search",
   "name": "Project Files",
-  "version": "0.1.0",
-  "description": "Pick any local project, fuzzy-search its files, and open the chosen one in Orca's editor from a bot chat.",
+  "version": "0.2.0",
+  "description": "Pick any local project, search its file names or contents, and open the chosen file in Orca's editor from a bot chat.",
   "author": {
     "name": "youknowcast",
     "url": "https://github.com/youknowcast"

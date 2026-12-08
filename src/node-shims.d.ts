@@ -6,7 +6,7 @@ declare module 'node:child_process' {
     args: readonly string[],
     options: { cwd?: string; encoding?: 'utf8'; maxBuffer?: number; timeout?: number },
     callback: (
-      error: (Error & { code?: string | number }) | null,
+      error: (Error & { code?: string | number; killed?: boolean }) | null,
       stdout: string,
       stderr: string
     ) => void
