@@ -4,11 +4,20 @@ import { execFile } from 'node:child_process'
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { DEFAULT_LIMIT, MAX_FILES, attachWorkspaces, parseFileList, rankFiles } from './core'
+import {
+  DEFAULT_LIMIT,
+  MAX_FILES,
+  attachWorkspaces,
+  capContentMatches,
+  parseContentMatches,
+  parseFileList,
+  rankFiles
+} from './core'
 
 const CACHE_MS = 30_000
 const MAX_BYTES = 16 * 1024 * 1024
 const RG_TIMEOUT_MS = 15_000
+const CONTENT_MAX_FILE_BYTES = '2M'
 
 type FileList = { files: string[]; capped: boolean }
 const cache = new Map<string, FileList & { at: number }>()
@@ -77,6 +86,75 @@ async function readFileList(root: string): Promise<FileList> {
   return fresh
 }
 
+/**
+ * `rg --json` over a project folder. Fixed strings keep regex characters literal, `--smart-case`
+ * matches like a code editor, and the size caps keep one broad query from flooding the bridge.
+ */
+function rgContent(root: string, query: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'rg',
+      [
+        '--json',
+        '--line-number',
+        '--no-messages',
+        '--color=never',
+        '--fixed-strings',
+        '--smart-case',
+        '--max-filesize',
+        CONTENT_MAX_FILE_BYTES,
+        '--glob',
+        '!node_modules',
+        '--glob',
+        '!.git',
+        '--',
+        query,
+        '.'
+      ],
+      { cwd: root, encoding: 'utf8', maxBuffer: MAX_BYTES, timeout: RG_TIMEOUT_MS },
+      (error, stdout) => {
+        if (error) {
+          if (error.killed) {
+            reject(contentError(error))
+            return
+          }
+          // 1 is no match; 2 with output is a partial result from an unreadable path.
+          if (error.code === 1 || (error.code === 2 && stdout)) {
+            resolve(stdout)
+            return
+          }
+          reject(contentError(error))
+          return
+        }
+        resolve(stdout)
+      }
+    )
+  })
+}
+
+/** rg missing, a timeout, or more output than the bridge accepts, said the way the panel shows it. */
+function contentError(error: Error & { code?: string | number; killed?: boolean }): Error {
+  if (error.code === 'ENOENT') {
+    return failed('unavailable', 'Content search needs ripgrep (rg) on this machine.')
+  }
+  if (error.killed) {
+    return failed('timeout', 'Content search took too long; make the query more specific.')
+  }
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return failed('too_large', 'Too many matches; make the query more specific.')
+  }
+  return error
+}
+
+async function requireFolder(workspacePath: unknown): Promise<string> {
+  if (typeof workspacePath !== 'string' || !path.isAbsolute(workspacePath)) {
+    throw failed('invalid_params', 'workspacePath must be an absolute path')
+  }
+  const folder = await stat(workspacePath).catch(() => null)
+  if (!folder?.isDirectory()) throw failed('unavailable', `No folder at ${workspacePath}`)
+  return workspacePath
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('projects.list', async () => {
     const [projects, workspaces] = await Promise.all([
@@ -90,16 +168,22 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('files.search', async ({ workspacePath, query, limit }) => {
-    if (typeof workspacePath !== 'string' || !path.isAbsolute(workspacePath)) {
-      throw failed('invalid_params', 'workspacePath must be an absolute path')
-    }
     if (typeof query !== 'string') throw failed('invalid_params', 'query must be a string')
-    const folder = await stat(workspacePath).catch(() => null)
-    if (!folder?.isDirectory()) throw failed('unavailable', `No folder at ${workspacePath}`)
+    const root = await requireFolder(workspacePath)
 
-    const list = await readFileList(workspacePath)
+    const list = await readFileList(root)
     const ranked = rankFiles(list.files, query, limit ?? DEFAULT_LIMIT)
     return { ...ranked, listCapped: list.capped }
+  })
+
+  orca.panels.handle('contents.search', async ({ workspacePath, query, limit }) => {
+    if (typeof query !== 'string') throw failed('invalid_params', 'query must be a string')
+    const root = await requireFolder(workspacePath)
+    const needle = query.trim()
+    if (!needle) return { matches: [], total: 0, truncated: false }
+
+    const stdout = await rgContent(root, needle)
+    return capContentMatches(parseContentMatches(stdout), limit ?? DEFAULT_LIMIT)
   })
 
   orca.panels.handle('file.open', async ({ workspaceId, path: relativePath }) => {

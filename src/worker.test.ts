@@ -106,6 +106,73 @@ test('leaves out files the project ignores, while ripgrep is the lister', async 
   await worker.deactivate()
 })
 
+test('finds matching lines and leaves out ignored, binary, huge and node_modules files', async () => {
+  if (!(await hasRipgrep())) return
+  const root = await tempFolder()
+  await mkdir(path.join(root, '.git'), { recursive: true })
+  await mkdir(path.join(root, 'src'), { recursive: true })
+  await mkdir(path.join(root, 'ignored'), { recursive: true })
+  await mkdir(path.join(root, 'node_modules'), { recursive: true })
+  await writeFile(path.join(root, '.gitignore'), 'ignored/\n')
+  await writeFile(path.join(root, 'src', 'a.ts'), 'first\nconst needle = 1\n')
+  await writeFile(path.join(root, 'src', 'b.ts'), 'needle again\n')
+  await writeFile(path.join(root, 'src', 'c.ts'), 'NEEDLE upper\n')
+  await writeFile(path.join(root, 'ignored', 'c.ts'), 'needle\n')
+  await writeFile(path.join(root, 'node_modules', 'x.js'), 'needle\n')
+  await writeFile(path.join(root, 'binary.bin'), 'needle\u0000more')
+  await writeFile(path.join(root, 'huge.txt'), `${'x'.repeat(2 * 1024 * 1024)}\nneedle\n`)
+
+  const worker = await mountWorker(main, { host: mockHost() })
+  const answer = await worker.request('contents.search', {
+    workspacePath: root,
+    query: 'needle'
+  })
+  assert.deepEqual(
+    answer.matches.map((match) => [match.path, match.line, match.text]),
+    [
+      ['src/a.ts', 2, 'const needle = 1'],
+      ['src/b.ts', 1, 'needle again'],
+      ['src/c.ts', 1, 'NEEDLE upper']
+    ]
+  )
+  assert.equal(answer.total, 3)
+  assert.equal(answer.truncated, false)
+
+  const capped = await worker.request('contents.search', {
+    workspacePath: root,
+    query: 'needle',
+    limit: 2
+  })
+  assert.equal(capped.matches.length, 2)
+  assert.equal(capped.total, 3)
+  assert.equal(capped.truncated, true)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('an empty content query searches nothing and a bad folder is refused', async () => {
+  const root = await tempFolder()
+  const worker = await mountWorker(main, { host: mockHost() })
+  assert.deepEqual(
+    await worker.request('contents.search', { workspacePath: root, query: '  ' }),
+    { matches: [], total: 0, truncated: false }
+  )
+  const missing = path.join(tmpdir(), 'project-files-no-content-12345')
+  assert.equal(
+    await codeOf(
+      worker.request('contents.search', { workspacePath: missing, query: 'a' })
+    ),
+    'unavailable'
+  )
+  assert.equal(
+    await codeOf(
+      worker.request('contents.search', { workspacePath: 'relative', query: 'a' })
+    ),
+    'invalid_params'
+  )
+  await worker.deactivate()
+})
+
 test('an empty query asks for nothing and answers nothing', async () => {
   const root = await tempFolder()
   await writeFile(path.join(root, 'panel.tsx'), '')
